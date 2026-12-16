@@ -8,7 +8,7 @@
 #[macro_use]
 extern crate log;
 
-use std::{collections::BTreeSet, env, path::PathBuf, sync::Arc};
+use std::{env, path::PathBuf, sync::Arc};
 
 use color_eyre::{
     Result,
@@ -228,44 +228,26 @@ impl App<Peer> {
 
         info!("Populating");
 
-        let mut consecutive_empty_msg = 0;
+        let mut existing_ids = self.db.existing_ids()?;
+        let mut latest = existing_ids.last().copied().unwrap_or(0);
+        if self.config.force_repopulate {
+            existing_ids.clear();
+        }
+
+        let mut pending = SkippingIter::new(&existing_ids);
+        let mut msg_ids = Vec::with_capacity(BATCH_SIZE);
         let mut added = 0;
 
-        let existing_ids = if self.config.force_repopulate {
-            BTreeSet::new()
-        } else {
-            self.db.existing_ids()?
-        };
+        while next_batch(&mut pending, &mut msg_ids, latest) {
+            let res = self.client.get_messages_by_id(&self.chat, &msg_ids).await?;
 
-        let mut iter = SkippingIter::new(&existing_ids);
-
-        'outter: loop {
-            let msg_ids = (&mut iter).take(100).collect::<Vec<_>>();
-
-            let res = self
-                .client
-                .get_messages_by_id(&self.chat, msg_ids.as_slice())
-                .await?;
-
-            for msg in res {
-                // Assume there're no more messages after 10 consecutive empty messages
-                if consecutive_empty_msg > 10 {
-                    break 'outter;
-                }
-
-                let Some(msg) = msg else {
-                    consecutive_empty_msg += 1;
-                    continue;
-                };
+            for msg in res.into_iter().flatten() {
                 if matches!(msg.raw, tl::enums::Message::Empty(_)) {
-                    consecutive_empty_msg += 1;
                     continue;
                 }
 
                 let id = msg.id();
-
-                consecutive_empty_msg = 0;
-
+                latest = latest.max(id);
                 MessageRecord::from_raw(&msg).pipe(|msg| self.db.upsert_one(&msg))?;
 
                 added += 1;
@@ -279,6 +261,19 @@ impl App<Peer> {
 
         Ok(())
     }
+}
+
+const BATCH_SIZE: usize = 100;
+
+fn next_batch(pending: &mut impl Iterator<Item = i32>, ids: &mut Vec<i32>, latest: i32) -> bool {
+    // Only holes beyond the newest cached or returned message count toward the cutoff.
+    if ids.last().is_some_and(|&end| end - latest > 10) {
+        return false;
+    }
+
+    ids.clear();
+    ids.extend(pending.take(BATCH_SIZE));
+    !ids.is_empty()
 }
 
 impl<C> App<C> {
@@ -359,4 +354,33 @@ impl Config {
     pub fn tdlib_dir(&self) -> PathBuf {
         self.data_dir.join("tdlib")
     }
+}
+
+#[test]
+fn test_population_trailing_gap() {
+    let mut pending = 1..=300;
+    let mut ids = Vec::new();
+
+    assert!(next_batch(&mut pending, &mut ids, 0));
+    assert_eq!(ids.last(), Some(&100));
+    // Only #90 was present, leaving ten missing IDs after it.
+    assert!(next_batch(&mut pending, &mut ids, 90));
+    assert_eq!(ids.first(), Some(&101));
+    assert!(!next_batch(&mut pending, &mut ids, 189));
+}
+
+#[test]
+fn test_population_cached_gaps_and_exhaustion() {
+    let cached = (2..=390).step_by(2).collect();
+    let mut pending = SkippingIter::new(&cached).take(201);
+    let latest = *cached.last().unwrap();
+    let mut ids = Vec::new();
+
+    assert!(next_batch(&mut pending, &mut ids, latest));
+    assert_eq!(ids.last(), Some(&199));
+    assert!(next_batch(&mut pending, &mut ids, latest));
+    assert_eq!(ids.last(), Some(&395));
+    assert!(next_batch(&mut pending, &mut ids, latest));
+    assert_eq!(ids, [396]);
+    assert!(!next_batch(&mut pending, &mut ids, latest));
 }
