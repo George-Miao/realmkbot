@@ -172,7 +172,7 @@ impl App<Peer> {
                 info!("Message sent by {id}");
                 self.db.bump_user_count(id)?;
             }
-            Update::NewMessage(msg) => {
+            Update::NewMessage(msg) | Update::MessageEdited(msg) => {
                 if msg.chat_id() != self.chat.id() {
                     debug!(
                         "Unknown channel, skip ({} != {})",
@@ -183,7 +183,7 @@ impl App<Peer> {
                     return Result::<()>::Ok(());
                 }
 
-                info!("New message in channel");
+                info!("Saving channel message #{}", msg.id());
                 debug!("{msg:?}");
 
                 let msg = MessageRecord::from_raw(&msg);
