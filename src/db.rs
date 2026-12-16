@@ -101,11 +101,15 @@ impl Database {
 
         info!("Deleting {ids:?}");
 
+        let tx = self.unchecked_transaction()?;
         let mut num = 0;
-        for id in ids {
-            num += self.execute("DELETE FROM message WHERE id = ?1", (id,))?;
+        {
+            let mut delete = tx.prepare("DELETE FROM message WHERE id = ?1")?;
+            for id in ids {
+                num += delete.execute([id])?;
+            }
         }
-
+        tx.commit()?;
         Ok(num)
     }
 
@@ -220,4 +224,21 @@ impl MessageRecord {
             raw: msg.raw.to_bytes(),
         }
     }
+}
+
+#[test]
+fn delete_batch_is_atomic() -> Result<()> {
+    let db = Database::open(":memory:")?;
+    db.execute_batch(
+        "INSERT INTO message (id, text) VALUES (1, 'one'), (2, 'two'), (3, 'three');
+         CREATE TRIGGER keep_two BEFORE DELETE ON message WHEN OLD.id = 2
+         BEGIN SELECT RAISE(ABORT, 'keep two'); END;",
+    )?;
+
+    assert!(db.delete(&[1, 2]).is_err());
+    assert_eq!(db.existing_ids()?, BTreeSet::from([1, 2, 3]));
+
+    assert_eq!(db.delete(&[1, 1, 3, 4])?, 2);
+    assert_eq!(db.existing_ids()?, BTreeSet::from([2]));
+    Ok(())
 }
