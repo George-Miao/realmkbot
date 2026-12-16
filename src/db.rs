@@ -43,6 +43,10 @@ impl Database {
                     count        INTEGER
                 )",
             ),
+            M::up(
+                "CREATE INDEX forwarded_message_text ON message (text)
+                 WHERE is_forwarded = TRUE AND text IS NOT NULL",
+            ),
         ]);
 
         self.pragma_update(None, "journal_mode", "WAL")?;
