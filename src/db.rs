@@ -198,10 +198,7 @@ impl From<UserStat> for Article {
             x.count,
             x.total_users - x.lower_users,
         );
-        let desc = format!(
-            "击败了 {}% 的群友",
-            ((x.lower_users + 1) as f64 / x.total_users as f64) * 100.0
-        );
+        let desc = crate::util::stats_description(x.lower_users, x.total_users);
 
         Article::new(msg.clone(), InputMessage::new().text(msg))
             .description(desc)

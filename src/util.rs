@@ -26,6 +26,17 @@ impl<'a> Iterator for SkippingIter<'a> {
     }
 }
 
+pub(crate) fn stats_description(lower_users: u32, total_users: u32) -> String {
+    let percent = f64::from(lower_users + 1) * 100.0 / f64::from(total_users);
+    format!("击败了 {percent:.2}% 的群友")
+}
+
+#[test]
+fn test_stats_description() {
+    assert_eq!(stats_description(0, 3), "击败了 33.33% 的群友");
+    assert_eq!(stats_description(1, 3), "击败了 66.67% 的群友");
+}
+
 #[test]
 fn test_skipping_iter() {
     let existing = BTreeSet::from([2, 4, 5, 7]);
