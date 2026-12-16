@@ -33,6 +33,21 @@
         realmkbot = craneLib.buildPackage {
           src = ./.;
           pname = "realmkbot";
+          cargoVendorDir = craneLib.vendorCargoDeps {
+            cargoLock = ./Cargo.lock;
+            # The pinned grammers manifest omits src/generated/ when Cargo packages it.
+            overrideVendorGitCheckout =
+              packages: drv:
+              if builtins.any (p: p.name == "grammers-tl-types" && p.version == "0.7.0") packages then
+                drv.overrideAttrs {
+                  postPatch = ''
+                    substituteInPlace grammers-tl-types/Cargo.toml \
+                      --replace-fail '"src/*.rs"' '"src/**/*.rs"'
+                  '';
+                }
+              else
+                drv;
+          };
           strictDeps = true;
           doCheck = false;
           nativeBuildInputs = buildInputs;
