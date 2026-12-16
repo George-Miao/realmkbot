@@ -1,13 +1,16 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, ops::RangeInclusive};
 
 pub struct SkippingIter<'a> {
-    curr: i32,
+    candidates: RangeInclusive<i32>,
     inner: &'a BTreeSet<i32>,
 }
 
 impl<'a> SkippingIter<'a> {
     pub fn new(inner: &'a BTreeSet<i32>) -> Self {
-        Self { curr: 1, inner }
+        Self {
+            candidates: 1..=i32::MAX,
+            inner,
+        }
     }
 }
 
@@ -15,14 +18,8 @@ impl<'a> Iterator for SkippingIter<'a> {
     type Item = i32;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.inner.contains(&self.curr) {
-            self.curr += 1;
-            self.next()
-        } else {
-            let ret = self.curr;
-            self.curr += 1;
-            Some(ret)
-        }
+        let used = self.inner;
+        self.candidates.find(|id| !used.contains(id))
     }
 }
 
@@ -62,4 +59,31 @@ fn test_skipping_iter_by_mut() {
     assert_eq!(iter.next(), Some(8));
     assert_eq!(iter.next(), Some(9));
     assert_eq!(iter.next(), Some(10));
+}
+
+#[test]
+fn test_skipping_iter_long_prefix() {
+    let existing = (1..=100_000).collect();
+    let mut iter = SkippingIter::new(&existing);
+
+    assert_eq!(iter.next(), Some(100_001));
+    assert_eq!(iter.next(), Some(100_002));
+}
+
+#[test]
+fn test_skipping_iter_exhaustion() {
+    for (existing, last) in [
+        (BTreeSet::new(), Some(i32::MAX)),
+        (BTreeSet::from([i32::MAX]), None),
+    ] {
+        let mut iter = SkippingIter {
+            candidates: i32::MAX - 1..=i32::MAX,
+            inner: &existing,
+        };
+
+        assert_eq!(iter.next(), Some(i32::MAX - 1));
+        assert_eq!(iter.next(), last);
+        assert_eq!(iter.next(), None);
+        assert_eq!(iter.next(), None);
+    }
 }
