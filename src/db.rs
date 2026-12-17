@@ -69,6 +69,29 @@ impl Database {
     }
 
     pub fn search(&self, reg: &str, limit: u8) -> Result<Vec<SearchResult>> {
+        // Only exact article labels take precedence over text search.
+        if let Some(id) = reg
+            .strip_prefix('#')
+            .filter(|digits| matches!(digits.as_bytes(), [b'1'..=b'9', ..]))
+            .and_then(|digits| digits.parse::<i32>().ok())
+        {
+            return self
+                .query_row(
+                    "SELECT text FROM message WHERE id = ?1 AND is_forwarded = TRUE AND \
+                     text IS NOT NULL LIMIT ?2",
+                    (id, limit),
+                    |row| {
+                        Ok(SearchResult {
+                            id,
+                            text: row.get(0)?,
+                        })
+                    },
+                )
+                .optional()
+                .map(Vec::from_iter)
+                .wrap_err("Failed to search by quote number");
+        }
+
         self.prepare(
             "SELECT id, text FROM message WHERE text IS NOT NULL AND text LIKE ?1 AND \
              is_forwarded = TRUE ORDER BY RANDOM() LIMIT ?2",
@@ -224,6 +247,76 @@ impl MessageRecord {
             raw: msg.raw.to_bytes(),
         }
     }
+}
+
+#[test]
+fn search_by_displayed_number() -> Result<()> {
+    let db = Database::open(":memory:")?;
+    db.execute_batch(
+        "INSERT INTO message (id, text, is_forwarded) VALUES
+            (41, '晚安, мир?', TRUE),
+            (42, '晚安, мир!', TRUE),
+            (43, 'not forwarded', FALSE),
+            (44, NULL, TRUE),
+            (45, '收藏 #42 #43 #44 #46', TRUE)",
+    )?;
+
+    let quote = db.search("мир!", 1)?.pop().unwrap();
+    let crate::tl::enums::InputBotInlineResult::Result(article) = Article::from(quote).into()
+    else {
+        panic!("expected an inline article");
+    };
+    let label = article.description.unwrap();
+    assert_eq!(label, "#42");
+
+    let results = db.search(&label, 10)?;
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].id, 42);
+    assert_eq!(results[0].text, "晚安, мир!");
+    assert!(db.search(&label, 0)?.is_empty());
+
+    db.delete(&[42])?;
+    for query in ["#42", "#43", "#44", "#46"] {
+        assert!(db.search(query, 10)?.is_empty(), "{query}");
+    }
+    Ok(())
+}
+
+#[test]
+fn search_reserves_only_canonical_numbers() -> Result<()> {
+    let db = Database::open(":memory:")?;
+    db.execute_batch(
+        "INSERT INTO message (id, text, is_forwarded) VALUES
+            (1, '收藏 #42 #tag #0 #042 #+42 #-42 #４２ #2147483648 #42x', TRUE),
+            (42, 'other quote', TRUE),
+            (2147483647, 'last quote', TRUE)",
+    )?;
+
+    assert_eq!(db.search("#1", 10)?[0].id, 1);
+    assert_eq!(db.search("#2147483647", 10)?[0].id, i32::MAX);
+    assert_eq!(db.search("quote", 1)?.len(), 1);
+    for query in [
+        "收藏 #42",
+        " #42",
+        "#42 ",
+        "#42x",
+        "#tag",
+        "42",
+        "#",
+        "#0",
+        "#042",
+        "#+42",
+        "#-42",
+        "#４２",
+        "#2147483648",
+        "%#42",
+        "#_2",
+    ] {
+        let results = db.search(query, 10)?;
+        assert_eq!(results.len(), 1, "{query:?}");
+        assert_eq!(results[0].id, 1, "{query:?}");
+    }
+    Ok(())
 }
 
 #[test]
